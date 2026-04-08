@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AutoPause Prototype with Compiler & OpenCV</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></script>
+    
+    <!-- Code Execution Engines -->
+    <script src="https://cdn.jsdelivr.net/npm/skulpt@1.2.0/dist/skulpt.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/skulpt@1.2.0/dist/skulpt-stdlib.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/typescript/5.3.3/typescript.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Inter:wght@300;400;600;700&display=swap');
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #020617;
+            background-image: radial-gradient(ellipse 80% 80% at 50% -20%, rgba(6, 182, 212, 0.15), rgba(2, 6, 23, 1));
+            color: #f8fafc;
+        }
+
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.6);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+        }
+
+        .code-editor {
+            font-family: 'JetBrains Mono', monospace;
+            background-color: rgba(2, 6, 23, 0.5);
+            color: #38bdf8;
+            resize: none;
+            outline: none;
+            tab-size: 4;
+        }
+
+        .terminal-output {
+            font-family: 'JetBrains Mono', monospace;
+            background-color: rgba(0, 0, 0, 0.6);
+        }
+
+        .status-dot {
+            height: 10px; width: 10px;
+            border-radius: 50%;
+            display: inline-block;
+            transition: all 0.4s ease;
+            position: relative;
+        }
+        .status-dot.playing { background-color: #10b981; box-shadow: 0 0 12px #10b981; }
+        .status-dot.paused { background-color: #ef4444; box-shadow: 0 0 12px #ef4444; }
+        .status-dot.waiting { background-color: #eab308; box-shadow: 0 0 12px #eab308; }
+
+        #webcamContainer {
+            position: absolute;
+            bottom: 80px;
+            right: 20px;
+            width: 200px;
+            height: 150px;
+            background: #000;
+            border-radius: 12px;
+            border: 2px solid #06b6d4;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+            overflow: hidden;
+            display: none;
+            z-index: 100;
+        }
+        #webcamContainer.active { display: block; animation: zoomIn 0.3s ease; }
+        @keyframes zoomIn { from { scale: 0.5; opacity: 0; } to { scale: 1; opacity: 1; } }
+        
+        #cvCanvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; }
+        #cvVideo { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.4; z-index: 1; }
+
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.5); border-radius: 10px; }
+
+        /* Video Buttons Hover */
+        .control-btn {
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .control-btn:hover:not(:disabled) {
+            transform: scale(1.1);
+            color: #22d3ee;
+        }
+        .control-btn:active:not(:disabled) {
+            transform: scale(0.9);
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col overflow-hidden">
+
+    <header class="bg-slate-800/50 backdrop-blur-md px-6 py-4 flex justify-between items-center shrink-0 border-b border-white/5">
+        <div class="flex items-center gap-3">
+            <i class="fa-solid fa-brain text-cyan-400 text-2xl"></i>
+            <h1 class="text-xl font-bold text-white tracking-tight">AUTOPAUSE <span class="text-slate-400 font-normal text-sm ml-2">| Smart AI-Sync Demo</span></h1>
+        </div>
+        <div class="flex items-center gap-4 bg-black/40 px-5 py-2 rounded-full border border-white/10 shadow-inner">
+            <span class="text-slate-400 text-xs uppercase font-bold tracking-widest text-[10px]">System Status</span>
+            <div id="systemStatus" class="flex items-center gap-3 text-yellow-400 font-semibold">
+                <span class="status-dot waiting" id="statusDot"></span>
+                <span id="statusText" class="text-[10px]">Connecting...</span>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-grow flex p-6 gap-6 h-full overflow-hidden min-h-0">
+        
+        <!-- Left Section -->
+        <div class="w-1/2 flex flex-col glass-panel rounded-2xl overflow-hidden relative min-h-0">
+            <div class="bg-black/40 px-5 py-3 flex items-center justify-between border-b border-white/5">
+                <div class="flex items-center gap-3">
+                    <div class="p-1 rounded-md bg-slate-800 border border-slate-600">
+                        <i id="langIcon" class="fa-brands fa-python text-yellow-400 text-lg w-6 text-center"></i>
+                    </div>
+                    <select id="langSelect" class="bg-slate-800 text-white rounded-lg px-3 py-1.5 text-sm outline-none border border-slate-600 focus:border-cyan-500 cursor-pointer">
+                        <option value="python">Python 3</option>
+                        <option value="javascript">JavaScript</option>
+                        <option value="typescript">TypeScript</option>
+                        <option value="c">C (GCC)</option>
+                        <option value="cpp">C++ (G++)</option>
+                        <option value="html">HTML Preview</option>
+                    </select>
+                    <span id="fileName" class="text-xs text-slate-500 font-mono bg-slate-900/50 px-2 py-1 rounded border border-white/5">main.py</span>
+                </div>
+                <button id="runCodeBtn" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-1.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all shadow-lg shadow-emerald-900/20">
+                    <i class="fa-solid fa-play"></i> Run Code
+                </button>
+            </div>
+
+            <textarea id="ideInput" class="code-editor w-full flex-grow p-5 text-sm leading-relaxed min-h-0" disabled placeholder="# Type here or select Camera Mode..."></textarea>
+            
+            <div class="h-1/4 flex flex-col border-t border-white/10 bg-black/40">
+                <div class="px-4 py-1.5 flex justify-between items-center border-b border-white/5 bg-slate-900/50">
+                    <span class="text-[10px] text-slate-500 font-bold uppercase tracking-widest flex items-center gap-2"><i class="fa-solid fa-terminal text-cyan-500"></i> Terminal Output</span>
+                    <button id="clearTerminalBtn" class="text-slate-500 hover:text-white text-[10px] uppercase font-bold">Clear</button>
+                </div>
+                <div id="compilerOutput" class="terminal-output flex-grow p-4 text-xs text-emerald-400 overflow-y-auto font-mono">Output terminal ready...</div>
+            </div>
+
+            <div class="bg-slate-900/80 p-3 border-t border-white/10 flex items-center gap-4 shrink-0">
+                <div class="flex items-center gap-3 bg-black/30 px-4 py-2 rounded-xl border border-white/5 shadow-inner flex-grow">
+                    <label class="text-[10px] font-bold text-slate-400 uppercase whitespace-nowrap">Mode:</label>
+                    <select id="syncModeSelect" class="bg-slate-800 text-cyan-400 text-xs font-bold outline-none border border-slate-700 rounded-lg px-2 py-1 focus:border-cyan-500 transition-all cursor-pointer disabled:opacity-50 w-full" disabled>
+                        <option value="timer">Auto-Resume Timer</option>
+                        <option value="onRun">Wait for Run Code</option>
+                        <option value="opencv">Camera Motion Detect</option>
+                    </select>
+                </div>
+                <div id="timerGroup" class="flex items-center gap-3 bg-black/30 px-4 py-2 rounded-xl border border-white/5 shadow-inner">
+                    <label class="text-[10px] font-bold text-slate-400 uppercase">Delay:</label>
+                    <input type="range" id="debounceSlider" min="500" max="4000" step="100" value="1500" class="accent-cyan-500 cursor-pointer disabled:opacity-30" disabled>
+                    <span id="debounceValue" class="text-cyan-400 font-mono text-xs w-10 text-right">1.5s</span>
+                </div>
+            </div>
+
+            <!-- Floating Vision -->
+            <div id="webcamContainer">
+                <div class="absolute top-1 left-2 z-10 text-[10px] text-emerald-400 font-mono font-bold">DRY-RUN VISION: <span id="cvStatus" class="text-white">IDLE</span></div>
+                <video id="cvVideo" autoplay muted playsinline></video>
+                <canvas id="cvCanvas"></canvas>
+            </div>
+        </div>
+
+        <!-- Right Section -->
+        <div class="w-1/2 flex flex-col gap-4 min-h-0">
+            <div class="glass-panel rounded-2xl overflow-hidden flex flex-col shrink-0">
+                <div class="bg-black/40 px-5 py-3 border-b border-white/5">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-brands fa-youtube text-red-500"></i>
+                        <span class="text-sm font-semibold text-slate-200">Video Player</span>
+                    </div>
+                </div>
+                
+                <div class="bg-slate-900/60 p-3 flex gap-3 items-center border-b border-white/10">
+                    <input type="text" id="videoUrlInput" class="flex-grow bg-black/40 border border-slate-700 rounded-lg px-4 py-2 text-xs text-slate-200 outline-none focus:border-cyan-500 placeholder-slate-600 shadow-inner" placeholder="YouTube URL paste karein...">
+                    <button id="loadVideoBtn" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-xs font-bold disabled:opacity-50 transition-colors" disabled>LOAD</button>
+                </div>
+
+                <div class="relative w-full pb-[56.25%] bg-black">
+                    <div id="youtubePlayer" class="absolute inset-0 pointer-events-none"></div>
+                    <div id="startOverlay" class="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center z-10 backdrop-blur-md transition-all duration-500">
+                        <button id="startDemoBtn" disabled class="bg-cyan-600 text-white px-8 py-4 rounded-xl font-bold shadow-2xl transition-all transform hover:scale-105 active:scale-95 disabled:opacity-50">
+                            <i class="fa-solid fa-spinner fa-spin"></i> Initializing...
+                        </button>
+                        <p id="overlayMessage" class="text-slate-500 text-[10px] mt-4 uppercase tracking-widest font-bold">Waiting for YouTube API...</p>
+                    </div>
+                </div>
+
+                <!-- VIDEO MANUAL CONTROLS BAR -->
+                <div class="bg-slate-900/80 p-3 flex justify-center items-center gap-8 border-t border-white/10">
+                    <button id="btnRev" class="control-btn text-slate-400 disabled:opacity-20 flex flex-col items-center" title="Rewind 10s" disabled>
+                        <i class="fa-solid fa-rotate-left text-xl"></i>
+                        <span class="text-[8px] font-bold mt-1 uppercase text-slate-500">-10s</span>
+                    </button>
+                    
+                    <button id="btnTogglePlay" class="control-btn w-12 h-12 rounded-full bg-cyan-600 hover:bg-cyan-500 text-white flex items-center justify-center shadow-lg shadow-cyan-900/30 disabled:opacity-30" disabled>
+                        <i id="toggleIcon" class="fa-solid fa-play text-lg"></i>
+                    </button>
+                    
+                    <button id="btnFwd" class="control-btn text-slate-400 disabled:opacity-20 flex flex-col items-center" title="Forward 10s" disabled>
+                        <i class="fa-solid fa-rotate-right text-xl"></i>
+                        <span class="text-[8px] font-bold mt-1 uppercase text-slate-500">+10s</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="glass-panel rounded-2xl flex-grow p-5 overflow-hidden flex flex-col min-h-0">
+                <div class="flex items-center gap-2 mb-3 border-b border-white/5 pb-2">
+                    <i class="fa-solid fa-list-check text-blue-400 text-xs"></i>
+                    <h3 class="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Activity Logs</h3>
+                </div>
+                <div id="logContainer" class="flex-grow overflow-y-auto font-mono text-[10px] space-y-2 text-slate-500 custom-scrollbar">
+                    <div>[System] AutoPause AI Sync active.</div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script src="https://www.youtube.com/iframe_api"></script>
+    <script>
+        let player, isPlayerReady = false, demoStarted = false, typingTimer;
+        let debounceInterval = 1500, currentMode = 'timer';
+
+        const webcamContainer = document.getElementById('webcamContainer'),
+              cvVideo = document.getElementById('cvVideo'),
+              cvCanvas = document.getElementById('cvCanvas'),
+              cvStatus = document.getElementById('cvStatus');
+        let cvStream = null, cvInterval = null, prevFrame = null;
+
+        const ui = {
+            ide: document.getElementById('ideInput'),
+            overlay: document.getElementById('startOverlay'),
+            btnStart: document.getElementById('startDemoBtn'),
+            msg: document.getElementById('overlayMessage'),
+            slider: document.getElementById('debounceSlider'),
+            val: document.getElementById('debounceValue'),
+            dot: document.getElementById('statusDot'),
+            txt: document.getElementById('statusText'),
+            logs: document.getElementById('logContainer'),
+            url: document.getElementById('videoUrlInput'),
+            load: document.getElementById('loadVideoBtn'),
+            mode: document.getElementById('syncModeSelect'),
+            compiler: document.getElementById('compilerOutput'),
+            run: document.getElementById('runCodeBtn'),
+            lang: document.getElementById('langSelect'),
+            // NEW Control Elements
+            btnRev: document.getElementById('btnRev'),
+            btnToggle: document.getElementById('btnTogglePlay'),
+            btnFwd: document.getElementById('btnFwd'),
+            toggleIcon: document.getElementById('toggleIcon')
+        };
+
+        window.onYouTubeIframeAPIReady = () => {
+            player = new YT.Player('youtubePlayer', {
+                videoId: '_uQrJ0TkZlc',
+                playerVars: { 'controls': 1, 'rel': 0, 'modestbranding': 1, 'playsinline': 1 },
+                events: { 
+                    'onReady': () => {
+                        isPlayerReady = true;
+                        ui.btnStart.disabled = false;
+                        ui.load.disabled = false;
+                        ui.btnStart.innerHTML = '<i class="fa-solid fa-play mr-2"></i> START DEMO';
+                        ui.msg.innerText = "API ready. Click start to begin.";
+                        addLog("Connection established.", "text-emerald-400");
+                        updateUIState('waiting', 'READY');
+                    },
+                    'onStateChange': (e) => {
+                        if (e.data === YT.PlayerState.PAUSED) {
+                            updateUIState('paused', 'PAUSED');
+                            ui.toggleIcon.className = "fa-solid fa-play";
+                        } else if (e.data === YT.PlayerState.PLAYING) {
+                            updateUIState('playing', 'LIVE');
+                            ui.toggleIcon.className = "fa-solid fa-pause";
+                        }
+                    }
+                }
+            });
+        };
+
+        ui.load.onclick = () => {
+            let val = ui.url.value.trim();
+            let id = val;
+            if (val.includes('v=')) id = val.split('v=')[1].split('&')[0];
+            else if (val.includes('youtu.be/')) id = val.split('youtu.be/')[1].split('?')[0];
+            
+            if (id && isPlayerReady) {
+                player.loadVideoById(id);
+                addLog(`Video Loaded: ${id}`, "text-cyan-400");
+                if (!demoStarted) ui.btnStart.click();
+            }
+        };
+
+        ui.btnStart.onclick = () => {
+            ui.overlay.style.display = 'none';
+            ui.ide.disabled = false;
+            ui.slider.disabled = false;
+            ui.mode.disabled = false;
+            ui.btnRev.disabled = false;
+            ui.btnToggle.disabled = false;
+            ui.btnFwd.disabled = false;
+            ui.ide.focus();
+            demoStarted = true;
+            player.playVideo();
+            addLog("System initialized. Monitoring inputs...", "text-white font-bold");
+        };
+
+        // MANUAL CONTROLS LOGIC
+        ui.btnToggle.onclick = () => {
+            const state = player.getPlayerState();
+            if (state === YT.PlayerState.PLAYING) player.pauseVideo();
+            else player.playVideo();
+        };
+
+        ui.btnRev.onclick = () => {
+            player.seekTo(player.getCurrentTime() - 10, true);
+            addLog("Manual Rewind: -10s", "text-slate-400");
+        };
+
+        ui.btnFwd.onclick = () => {
+            player.seekTo(player.getCurrentTime() + 10, true);
+            addLog("Manual Forward: +10s", "text-slate-400");
+        };
+
+        // OPENCV LOGIC
+        async function startCV() {
+            try {
+                cvStream = await navigator.mediaDevices.getUserMedia({ video: true });
+                cvVideo.srcObject = cvStream;
+                webcamContainer.classList.add('active');
+                cvVideo.onloadedmetadata = () => {
+                    cvCanvas.width = 64; cvCanvas.height = 48;
+                    cvInterval = setInterval(processMotion, 100);
+                };
+            } catch (err) {
+                addLog("Camera Error.", "text-red-400");
+                ui.mode.value = 'timer'; currentMode = 'timer';
+            }
+        }
+
+        function stopCV() {
+            if(cvInterval) clearInterval(cvInterval);
+            if(cvStream) cvStream.getTracks().forEach(t => t.stop());
+            webcamContainer.classList.remove('active');
+        }
+
+        function processMotion() {
+            const ctx = cvCanvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(cvVideo, 0, 0, 64, 48);
+            const data = ctx.getImageData(0, 0, 64, 48).data;
+            let diff = 0;
+            if (prevFrame) {
+                for (let i = 0; i < data.length; i += 4) {
+                    if (Math.abs(data[i] - prevFrame[i]) > 40) diff++;
+                }
+            }
+            prevFrame = new Uint8ClampedArray(data);
+            if (diff > 150) { 
+                cvStatus.innerText = "MOTION"; cvStatus.className = "text-red-400";
+                triggerPause("Motion");
+            } else {
+                cvStatus.innerText = "IDLE"; cvStatus.className = "text-emerald-400";
+            }
+        }
+
+        ui.mode.onchange = (e) => {
+            currentMode = e.target.value;
+            if(currentMode === 'opencv') startCV(); else stopCV();
+        };
+
+        ui.slider.oninput = (e) => {
+            debounceInterval = parseInt(e.target.value);
+            ui.val.innerText = (debounceInterval/1000).toFixed(1) + 's';
+        };
+
+        function triggerPause(reason) {
+            clearTimeout(typingTimer);
+            if (player.getPlayerState() === YT.PlayerState.PLAYING) {
+                player.pauseVideo();
+                addLog(`PAUSE Trigger: ${reason}`, "text-red-400");
+            }
+            if (currentMode !== 'onRun') typingTimer = setTimeout(resumeVideo, debounceInterval);
+        }
+
+        ui.ide.oninput = () => { if(demoStarted) triggerPause("Keystroke"); };
+
+        function resumeVideo() {
+            if (!demoStarted || !isPlayerReady) return;
+            if (player.getPlayerState() !== YT.PlayerState.PLAYING) {
+                player.playVideo();
+                addLog("AUTO PLAY: Playback resumed.", "text-emerald-400");
+            }
+        }
+
+        ui.run.onclick = async () => {
+            const lang = ui.lang.value;
+            const code = ui.ide.value;
+            ui.compiler.innerText = "Running...";
+            ui.run.disabled = true;
+            setTimeout(async () => {
+                try {
+                    if (lang === 'python') {
+                        Sk.configure({ output: (t) => ui.compiler.innerText += t, read: (x) => { if(!Sk.builtinFiles || !Sk.builtinFiles["files"][x]) throw "Err"; return Sk.builtinFiles["files"][x]; } });
+                        ui.compiler.innerText = "";
+                        await Sk.misceval.asyncToPromise(() => Sk.importMainWithBody("<stdin>", false, code, true));
+                    } else if (lang === 'javascript' || lang === 'typescript') {
+                        ui.compiler.innerText = "";
+                        const oldLog = console.log;
+                        console.log = (...args) => ui.compiler.innerText += args.join(" ") + "\n";
+                        let final = code;
+                        if (lang === 'typescript' && typeof ts !== 'undefined') final = ts.transpile(code);
+                        eval(final);
+                        console.log = oldLog;
+                    } else if (lang === 'c' || lang === 'cpp') {
+                        const res = await fetch('https://wandbox.org/api/compile.json', { method: 'POST', body: JSON.stringify({ compiler: lang === 'c' ? 'gcc-head-c' : 'gcc-head', code: code }) });
+                        const d = await res.json();
+                        ui.compiler.innerText = d.program_output || d.compiler_error || "Output complete.";
+                    } else if (lang === 'html') {
+                        ui.compiler.innerHTML = `<iframe style="width:100%;height:100%;background:white;border-radius:4px;" srcdoc="${code.replace(/"/g, '&quot;')}"></iframe>`;
+                    }
+                } catch (err) { ui.compiler.innerText = "Error: " + err; }
+                ui.run.disabled = false;
+                if (currentMode === 'onRun') resumeVideo();
+            }, 300);
+        };
+
+        function updateUIState(s, t) {
+            ui.txt.innerText = t;
+            ui.dot.className = `status-dot ${s}`;
+        }
+
+        function addLog(msg, color) {
+            const d = document.createElement('div');
+            d.className = `${color} flex gap-2`;
+            d.innerHTML = `<span class="text-slate-700 font-bold shrink-0">[${new Date().toLocaleTimeString([], {hour12:false})}]</span> <span>${msg}</span>`;
+            ui.logs.appendChild(d);
+            ui.logs.scrollTop = ui.logs.scrollHeight;
+        }
+
+        ui.ide.onkeydown = function(e) { if(e.key==='Tab'){e.preventDefault(); const s=this.selectionStart,en=this.selectionEnd; this.value=this.value.substring(0,s)+"    "+this.value.substring(en); this.selectionStart=this.selectionEnd=s+4;} };
+    </script>
+</body>
+</html>
